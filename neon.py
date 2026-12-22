@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Neon 2: QtWebEngine (Chromium) brauzeri."""
 import os, sys, json, shutil, threading, urllib.request
+from concurrent.futures import ThreadPoolExecutor
 os.environ.setdefault("QTWEBENGINE_CHROMIUM_FLAGS",
     "--process-per-site --renderer-process-limit=2 "
     "--enable-zero-copy --webrtc-ip-handling-policy=disable_non_proxied_udp")
@@ -11,31 +12,30 @@ from PyQt6.QtWidgets import *
 from PyQt6.QtWebEngineCore import *
 from PyQt6.QtWebEngineWidgets import QWebEngineView
 
+APP_DIR = Path(__file__).resolve().parent
+ASSETS = APP_DIR / "assets"
 CACHE = Path.home() / ".cache/neon-browser"
 CONF = Path.home() / ".config/neon-browser"
 for d in (CACHE, CONF): d.mkdir(parents=True, exist_ok=True)
 ACCENT = "#fa1e4e"
+GAME_ACCENT = "#a78bfa"
 ENGINES = {"Google": ("https://www.google.com/search", "q"),
            "Yandex": ("https://yandex.com/search/", "text"),
            "DuckDuckGo": ("https://duckduckgo.com/", "q")}
 SITES = {"YouTube": "youtube.com", "Telegram": "web.telegram.org",
          "Discord": "discord.com", "GitHub": "github.com"}
-ANIME = """<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 360'>
-<path d='M45 340Q20 40 150 30Q280 40 255 340Z' fill='#6d4bd8'/>
-<path d='M60 360Q75 250 150 250Q225 250 240 360Z' fill='#27213f'/>
-<ellipse cx='150' cy='160' rx='82' ry='92' fill='#ffe0d0'/>
-<path d='M66 165Q55 55 150 55Q245 55 234 165Q200 140 190 95Q165 140 130 145L140 110Q110 150 66 165Z' fill='#8b66f0'/>
-<g fill='#3b2a7a'><ellipse cx='118' cy='175' rx='15' ry='21'/><ellipse cx='182' cy='175' rx='15' ry='21'/></g>
-<g fill='#fff'><circle cx='123' cy='167' r='6'/><circle cx='187' cy='167' r='6'/></g>
-<g fill='#ff8fa8' opacity='.6'><ellipse cx='98' cy='207' rx='14' ry='7'/><ellipse cx='202' cy='207' rx='14' ry='7'/></g>
-<path d='M137 218Q150 230 163 218' stroke='#a3405a' stroke-width='4' fill='none' stroke-linecap='round'/></svg>"""
-BACKGROUNDS = {
-    "Neon": f"radial-gradient(ellipse at 50% 110%,{ACCENT}66,transparent 58%),linear-gradient(145deg,#171322,#090a12)",
-    "Kosmos": "radial-gradient(ellipse at 20% 20%,#3546a0,transparent 55%),radial-gradient(ellipse at 80% 80%,#482665,transparent 55%),#080916",
-    "Shafaq": "radial-gradient(ellipse at 10% 100%,#f29a5c,transparent 50%),linear-gradient(145deg,#24183f,#8d3e68)",
-    "Okean": "radial-gradient(ellipse at 80% 15%,#38bdf866,transparent 48%),linear-gradient(145deg,#061a2b,#102f47 55%,#111827)",
-    "Zumrad": "radial-gradient(ellipse at 15% 90%,#34d39977,transparent 48%),linear-gradient(145deg,#09251e,#122a30 60%,#111827)",
-    "Anime qiz": "url(anime.svg) right bottom/auto 80% no-repeat,linear-gradient(135deg,#171233,#4a2d73)"}
+BACKGROUND_IMAGES = {
+    "Anime qiz": ASSETS / "anime-girl.png",
+    "Koinot": ASSETS / "milky-way.jpg",
+    "Okean": ASSETS / "ocean-sunset.jpg",
+}
+LEGACY_BACKGROUNDS = {
+    "Neon": "Anime qiz",
+    "Kosmos": "Koinot",
+    "Shafaq": "Okean",
+    "Zumrad": "Anime qiz",
+}
+DEFAULT_BACKGROUND = "Anime qiz"
 COSMETIC = """(function(){const s=document.createElement('style');
 s.textContent='ins.adsbygoogle,[id^="div-gpt-ad"],.ad-banner,ytd-ad-slot-renderer,#masthead-ad{display:none!important}';
 document.documentElement.appendChild(s);
@@ -93,7 +93,7 @@ class View(QWebEngineView):
 class Browser(QWidget):
     def __init__(self):
         super().__init__()
-        self.cfg = {"engine": "Google", "bg": "Neon", "language": "en", "mode": "normal"}
+        self.cfg = {"engine": "Google", "bg": DEFAULT_BACKGROUND, "language": "en", "mode": "normal"}
         try:
             config = json.loads((CONF / "config.json").read_text())
             if isinstance(config, dict):
@@ -102,15 +102,17 @@ class Browser(QWidget):
             pass
         if self.cfg["engine"] not in ENGINES:
             self.cfg["engine"] = "Google"
-        if (not isinstance(self.cfg["bg"], str)
-                or (self.cfg["bg"] not in BACKGROUNDS and not Path(self.cfg["bg"]).is_file())):
-            self.cfg["bg"] = "Neon"
+        if not isinstance(self.cfg["bg"], str):
+            self.cfg["bg"] = DEFAULT_BACKGROUND
+        self.cfg["bg"] = LEGACY_BACKGROUNDS.get(self.cfg["bg"], self.cfg["bg"])
+        if (self.cfg["bg"] not in BACKGROUND_IMAGES
+                and not Path(self.cfg["bg"]).is_file()):
+            self.cfg["bg"] = DEFAULT_BACKGROUND
         if self.cfg["mode"] not in ("normal", "game"):
             self.cfg["mode"] = "normal"
         if not isinstance(self.cfg["language"], str):
             self.cfg["language"] = "en"
-        self.accent = "#8b5cf6" if self.cfg["mode"] == "game" else ACCENT
-        (CONF / "anime.svg").write_text(ANIME)
+        self.accent = GAME_ACCENT if self.cfg["mode"] == "game" else ACCENT
         self.setWindowTitle("Neon")
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint)
         self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
@@ -149,22 +151,37 @@ class Browser(QWidget):
         self.url = QLineEdit(placeholderText="Qidiring yoki manzil yozing")
         self.url.returnPressed.connect(self.navigate)
         nav.addWidget(self.url, 1)
-        self.mode = QComboBox(toolTip="Oddiy yoki o'yin rejimi")
-        self.mode.addItem("Oddiy rejim", "normal")
-        self.mode.addItem("O'yin rejimi", "game")
-        self.mode.setCurrentIndex(0 if self.cfg["mode"] == "normal" else 1)
-        self.mode.currentIndexChanged.connect(self.change_mode)
-        nav.addWidget(self.mode)
+        self.mode_selector = QWidget(objectName="modeSelector")
+        mode_layout = QHBoxLayout(self.mode_selector)
+        mode_layout.setContentsMargins(3, 3, 3, 3)
+        mode_layout.setSpacing(3)
+        mode_group = QButtonGroup(self)
+        mode_group.setExclusive(True)
+        self.mode_buttons = {}
+        for mode, label, tip, object_name in (
+                ("normal", "Oddiy", "Oddiy rejim", "modeNormal"),
+                ("game", "O'yin", "O'yin rejimi", "modeGame")):
+            button = QToolButton(text=label, toolTip=tip, checkable=True,
+                                 objectName=object_name)
+            button.setFixedSize(76, 34)
+            mode_group.addButton(button)
+            mode_layout.addWidget(button)
+            self.mode_buttons[mode] = button
+        self.mode_buttons[self.cfg["mode"]].setChecked(True)
+        self.mode_buttons["normal"].toggled.connect(
+            lambda checked: checked and self.change_mode("normal"))
+        self.mode_buttons["game"].toggled.connect(
+            lambda checked: checked and self.change_mode("game"))
+        nav.addWidget(self.mode_selector)
         self.language = QComboBox(toolTip="Veb-sahifalar uchun til")
-        self.language.setEditable(True)
-        self.language.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
-        self.language.completer().setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self.language.setMinimumWidth(150)
+        self.language.setMaximumWidth(190)
         languages = {}
         for locale in QLocale.matchingLocales(
                 QLocale.Language.AnyLanguage, QLocale.Script.AnyScript, QLocale.Country.AnyCountry):
             code = locale.bcp47Name().split("-")[0].lower()
             name = locale.nativeLanguageName() or QLocale.languageToString(locale.language())
-            if code and code not in languages:
+            if code and code not in languages and name not in ("C", "und"):
                 languages[code] = name
         languages.setdefault("en", "English")
         for code, name in sorted(languages.items(), key=lambda item: item[1].casefold()):
@@ -183,19 +200,21 @@ class Browser(QWidget):
         root.addWidget(self.nav)
 
         body = QHBoxLayout(); root.addLayout(body, 1)
-        side = QVBoxLayout(self.side); side.setContentsMargins(4, 8, 4, 8); side.setSpacing(6)
-        self.side.setFixedWidth(92)
-        side.addWidget(self.button("⌂", "Bosh sahifa", self.go))
+        side = QVBoxLayout(self.side); side.setContentsMargins(2, 8, 2, 8); side.setSpacing(6)
+        self.side.setFixedWidth(64)
+        home_button = self.button("⌂", "Bosh sahifa", self.go)
+        home_button.setObjectName("homeButton")
+        home_button.setFixedSize(48, 48)
+        side.addWidget(home_button, 0, Qt.AlignmentFlag.AlignHCenter)
         self.icons = {}
         for name, host in SITES.items():
-            b = QToolButton(toolTip=name)
-            b.setText(name)
-            b.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
-            b.setIconSize(QSize(26, 26))
-            b.setFixedSize(82, 62)
+            b = QToolButton(toolTip=name, objectName="siteButton")
+            b.setAccessibleName(name)
+            b.setIconSize(QSize(28, 28))
+            b.setFixedSize(48, 48)
             b.clicked.connect(lambda _=False, h=host: self.go("https://" + h))
             self.icons[host] = b
-            side.addWidget(b)
+            side.addWidget(b, 0, Qt.AlignmentFlag.AlignHCenter)
         side.addStretch()
         body.addWidget(self.side); body.addWidget(self.stack, 1)
         self.status = QLabel(); root.addWidget(self.status)
@@ -227,31 +246,81 @@ class Browser(QWidget):
         return profile
 
     def button(self, text, tip, fn):
-        b = QPushButton(text, toolTip=tip)
-        b.setFixedSize(40, 36)
+        b = QToolButton(text=text, toolTip=tip, objectName="toolbarButton")
+        b.setAccessibleName(tip)
+        b.setFixedSize(42, 40)
         b.clicked.connect(lambda _=False: fn())
         return b
 
     def fetch_icons(self):
-        for host in SITES.values():
-            f = CACHE / f"{host}-favicon.png"
-            if not f.exists():
-                try: f.write_bytes(urllib.request.urlopen(
-                    f"https://{host}/favicon.ico", timeout=10).read())
-                except OSError: pass
+        with ThreadPoolExecutor(max_workers=len(SITES)) as pool:
+            list(pool.map(self.fetch_icon, SITES.values()))
+
+    def fetch_icon(self, host):
+        path = CACHE / f"{host}-favicon.png"
+        if path.exists():
+            return
+        urls = (
+            f"https://{host}/favicon.ico",
+            f"https://www.google.com/s2/favicons?domain={host}&sz=64",
+        )
+        last_error = "server returned non-image content"
+        for url in urls:
+            try:
+                request = urllib.request.Request(url, headers={"User-Agent": "NeonBrowser/1.0"})
+                with urllib.request.urlopen(request, timeout=10) as response:
+                    image = response.read()
+                    is_ico = image.startswith(b"\x00\x00\x01\x00")
+                    if image and (response.headers.get("Content-Type", "").startswith("image/")
+                                  or is_ico):
+                        path.write_bytes(image)
+                        return
+            except OSError as error:
+                last_error = error
+        print(f"Favicon yuklanmadi ({host}): {last_error}")
 
     def style_all(self):
-        self.accent = "#8b5cf6" if self.cfg["mode"] == "game" else ACCENT
-        self.setStyleSheet(f"""QWidget{{color:#f2eef7;font-size:14px}}
-        QPushButton,QToolButton,QComboBox{{background:#191722;border:1px solid #302b3e;border-radius:10px;padding:0 5px}}
-        QToolButton{{padding:5px 2px;font-size:11px}} QToolButton:hover{{background:#29243a}}
-        QComboBox{{height:34px;padding:0 10px}} QPushButton:hover{{border-color:{self.accent}}}
-        QLineEdit{{background:#191722;border:1px solid {self.accent};border-radius:18px;padding:8px 16px}}
-        QTabBar::tab{{background:#191722;width:180px;padding:9px 10px;margin-right:3px;
-          border-top-left-radius:11px;border-top-right-radius:11px}}
-        QTabBar::tab:selected{{background:#302a40;border-bottom:2px solid {self.accent}}}
-        QMenu{{background:#191722;padding:6px}} QMenu::item{{padding:6px 24px}} QMenu::item:selected{{background:{self.accent}}}
-        QLabel{{color:#a7a1b5;font-size:12px}}""")
+        self.accent = GAME_ACCENT if self.cfg["mode"] == "game" else ACCENT
+        self.setStyleSheet(f"""QWidget{{color:#f3f1f8;font-size:13px}}
+        QToolButton#toolbarButton{{color:#e7e3ef;background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #262331,stop:1 #191722);
+          border:1px solid #373244;border-radius:12px;font-size:17px;font-weight:600}}
+        QToolButton#toolbarButton:hover{{color:#fff;background:#302a40;border-color:{self.accent}}}
+        QToolButton#toolbarButton:pressed{{background:{self.accent};border-color:{self.accent}}}
+        QToolButton#homeButton{{color:#d8d3e2;background:transparent;
+          border:1px solid transparent;border-radius:15px;padding:0}}
+        QToolButton#siteButton{{background:#f5f4f8;border:1px solid #ffffff;border-radius:14px;padding:0}}
+        QToolButton#homeButton:hover{{background:#292536;border-color:#393347}}
+        QToolButton#siteButton:hover{{background:#fff;border-color:{self.accent}}}
+        QWidget#modeSelector{{background:#17151e;border:1px solid #35303f;border-radius:12px}}
+        QToolButton#modeNormal,QToolButton#modeGame{{color:#a9a4b4;background:transparent;border:1px solid transparent;
+          border-radius:9px;font-size:12px;font-weight:600}}
+        QToolButton#modeNormal:hover,QToolButton#modeGame:hover{{color:#fff;background:#2c2837}}
+        QToolButton#modeNormal:checked,QToolButton#modeGame:checked{{color:#fff;
+          background:{self.accent};border-color:{self.accent}}}
+        QComboBox{{color:#f3f1f8;background:#1a1822;border:1px solid #373244;border-radius:11px;
+          padding:0 10px;height:38px;selection-background-color:{self.accent}}}
+        QComboBox:hover{{border-color:{self.accent}}}
+        QComboBox:focus,QLineEdit:focus{{border:1px solid {self.accent}}}
+        QComboBox::drop-down{{border:0;width:25px}}
+        QComboBox QAbstractItemView{{color:#f3f1f8;background:#201e29;border:1px solid #403a4c;
+          selection-background-color:{self.accent};selection-color:#fff;outline:0;padding:5px}}
+        QLineEdit{{color:#f7f5fb;background:#191720;border:1px solid #393444;border-radius:15px;
+          padding:9px 15px;selection-background-color:{self.accent}}}
+        QTabBar::tab{{color:#bdb7c9;background:#191720;width:180px;padding:10px 12px;margin-right:4px;
+          border:1px solid #302b3a;border-bottom:0;border-top-left-radius:12px;border-top-right-radius:12px}}
+        QTabBar::tab:hover{{color:#fff;background:#282432}}
+        QTabBar::tab:selected{{color:#fff;background:#302a3d;border-bottom:2px solid {self.accent}}}
+        QMenu{{color:#f3f1f8;background:#201e29;border:1px solid #403a4c;border-radius:12px;padding:6px}}
+        QMenu::item{{padding:8px 28px;border-radius:7px}} QMenu::item:selected{{background:{self.accent};color:#fff}}
+        QMenu::separator{{height:1px;background:#403a4c;margin:5px 8px}}
+        QDialog{{color:#f3f1f8;background:#15131c}}
+        QListWidget{{color:#f3f1f8;background:#191720;border:1px solid #393444;border-radius:12px;outline:0}}
+        QListWidget::item{{border:2px solid transparent;border-radius:10px;padding:8px}}
+        QListWidget::item:selected{{background:#302a3d;border-color:{self.accent}}}
+        QLabel{{color:#aaa4b5;font-size:12px}}
+        QDialogButtonBox QPushButton{{color:#f3f1f8;background:#24212e;border:1px solid #403a4c;
+          border-radius:10px;padding:8px 16px;min-width:82px}}
+        QDialogButtonBox QPushButton:hover{{border-color:{self.accent};background:#302a3d}}""")
 
     def paintEvent(self, _):
         p = QPainter(self)
@@ -303,21 +372,27 @@ class Browser(QWidget):
             v.setUrl(QUrl.fromUserInput(url)); return
         action, q = ENGINES[self.cfg["engine"]]
         bg = self.cfg["bg"]
-        css = BACKGROUNDS.get(bg) or f"url('{Path(bg).as_uri()}') center/cover no-repeat"
+        image = BACKGROUND_IMAGES.get(bg, Path(bg))
         f = CONF / "home.html"
-        f.write_text(f"""<meta charset=utf-8><title>Yangi tab</title><body style="margin:0;height:100vh;
-display:grid;place-content:center;text-align:center;background:{css};color:#fff;font-family:Inter,system-ui,sans-serif">
-<main style="width:min(680px,90vw);padding:48px 24px;border:1px solid #ffffff20;border-radius:28px;
-background:#100e1766;backdrop-filter:blur(16px);box-shadow:0 24px 80px #0006">
-<div style="font-size:13px;letter-spacing:.42em;color:#ffffffa8">YOUR SPACE, YOUR WEB</div>
-<h1 style="font-size:clamp(54px,9vw,82px);letter-spacing:.08em;margin:12px 0 28px;
-text-shadow:0 0 35px {self.accent}aa">NEON</h1>
-<form action="{action}"><input name="{q}" autofocus placeholder="{self.cfg['engine']} orqali qidiring"
-style="box-sizing:border-box;width:min(520px,80vw);padding:16px 24px;border-radius:30px;
-border:1px solid {self.accent};outline:none;background:#171421e8;color:#fff;font-size:17px;
-box-shadow:0 8px 35px #0005"></form>
-<div style="margin-top:20px;color:#ffffff9c;font-size:13px">Manzil yoki qidiruv so'zini yuqoridagi satrga yozing</div>
-</main>""")
+        f.write_text(f"""<!doctype html><html lang="uz"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>Neon — yangi tab</title>
+<style>
+*{{box-sizing:border-box}} body{{margin:0;min-height:100vh;
+background:#100e17 url("{image.as_uri()}") center/cover no-repeat fixed;
+color:#fff;font-family:Inter,system-ui,sans-serif}}
+main{{position:fixed;left:30px;bottom:30px;display:flex;flex-direction:column;align-items:flex-start;
+gap:12px;width:min(470px,calc(100vw - 40px));padding:16px;border:1px solid #ffffff24;
+border-radius:20px;background:#111018b8;backdrop-filter:blur(16px);box-shadow:0 12px 40px #0005}}
+.brand{{display:flex;align-items:center;gap:8px}}
+.brand img{{width:30px;height:30px;display:block}}
+.brand span{{font-size:16px;font-weight:700;letter-spacing:.12em}}
+form{{width:100%}}
+input{{width:100%;height:48px;padding:0 18px;border:1px solid #ffffff42;border-radius:14px;
+outline:none;background:#111018d9;color:#fff;font-size:15px;box-shadow:0 6px 22px #0004}}
+input::placeholder{{color:#cbc6d6}} input:focus{{border-color:{self.accent};box-shadow:0 0 0 3px {self.accent}55,0 10px 38px #0005}}
+</style></head><body><main><div class="brand"><img src="{(ASSETS / 'neon-mark.svg').as_uri()}" alt="">
+<span>NEON</span></div><form action="{action}"><input name="{q}" autofocus
+placeholder="{self.cfg['engine']} orqali qidiring"></form></main></body></html>""")
         v.setUrl(QUrl.fromLocalFile(str(f)))
         self.url.clear()
 
@@ -360,16 +435,53 @@ box-shadow:0 8px 35px #0005"></form>
 
     def menu(self):
         m = QMenu(self)
-        for title, key, names in [("Qidiruv tizimi", "engine", ENGINES), ("Fon", "bg", BACKGROUNDS)]:
-            sub = m.addMenu(title)
-            for n in names:
-                a = sub.addAction(n); a.setCheckable(True); a.setChecked(self.cfg[key] == n)
-                a.triggered.connect(lambda _=False, k=key, n=n: self.save(k, n))
-        sub.addAction("O'z rasmim...").triggered.connect(self.pick)
+        search_menu = m.addMenu("Qidiruv tizimi")
+        for name in ENGINES:
+            action = search_menu.addAction(name)
+            action.setCheckable(True)
+            action.setChecked(self.cfg["engine"] == name)
+            action.triggered.connect(lambda _=False, value=name: self.save("engine", value))
+        m.addSeparator()
+        m.addAction("Fon rasmlarini ko'rish…").triggered.connect(self.choose_background)
+        m.addAction("O'z rasmimni tanlash…").triggered.connect(self.pick)
         m.exec(QCursor.pos())
 
-    def change_mode(self, index):
-        mode = self.mode.itemData(index)
+    def choose_background(self):
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Fon rasmini tanlang")
+        dialog.resize(780, 500)
+        layout = QVBoxLayout(dialog)
+        gallery = QListWidget()
+        gallery.setViewMode(QListView.ViewMode.IconMode)
+        gallery.setFlow(QListView.Flow.LeftToRight)
+        gallery.setWrapping(True)
+        gallery.setMovement(QListView.Movement.Static)
+        gallery.setResizeMode(QListView.ResizeMode.Adjust)
+        gallery.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+        gallery.setIconSize(QSize(210, 126))
+        gallery.setGridSize(QSize(238, 166))
+        gallery.setSpacing(8)
+        for name, image in BACKGROUND_IMAGES.items():
+            item = QListWidgetItem(QIcon(str(image)), name)
+            item.setTextAlignment(Qt.AlignmentFlag.AlignHCenter | Qt.AlignmentFlag.AlignBottom)
+            item.setData(Qt.ItemDataRole.UserRole, name)
+            item.setSizeHint(QSize(226, 158))
+            gallery.addItem(item)
+            if self.cfg["bg"] == name:
+                gallery.setCurrentItem(item)
+        gallery.itemDoubleClicked.connect(lambda _item: dialog.accept())
+        layout.addWidget(gallery)
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.button(QDialogButtonBox.StandardButton.Ok).setText("Tanlash")
+        buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("Bekor qilish")
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if dialog.exec() == QDialog.DialogCode.Accepted and gallery.currentItem():
+            self.save("bg", gallery.currentItem().data(Qt.ItemDataRole.UserRole))
+
+    def change_mode(self, mode):
         if mode == self.cfg["mode"]:
             return
         self.cfg["mode"] = mode
@@ -395,10 +507,11 @@ box-shadow:0 8px 35px #0005"></form>
         (CONF / "config.json").write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2))
 
     def pick(self):
-        path, _ = QFileDialog.getOpenFileName(self, "Fon rasmi", str(Path.home()), "Rasm (*.png *.jpg *.jpeg *.webp *.gif)")
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Fon rasmi", str(Path.home()), "Rasm (*.png *.jpg *.jpeg *.webp *.gif)")
         if path:
             copy = CONF / ("custom" + Path(path).suffix)
-            shutil.copy(path, copy)
+            shutil.copy2(path, copy)
             self.save("bg", str(copy))
 
     def save(self, key, value):
