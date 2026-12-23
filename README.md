@@ -17,7 +17,7 @@ browser modes.
 Install the system packages and desktop launcher:
 
 ```sh
-./install.sh
+bash install.sh
 ```
 
 Run directly:
