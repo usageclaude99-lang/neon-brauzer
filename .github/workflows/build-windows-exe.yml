@@ -59,33 +59,20 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
       - name: Download executable
         uses: actions/download-artifact@v4
         with:
           name: NeonBrowser-Windows
           path: dist
 
-      - name: Commit executable to the repository
-        shell: pwsh
-        run: |
-          $exe = "dist/NeonBrowser.exe"
-          $size = (Get-Item $exe).Length
-          $limit = 100 * 1000 * 1000
-          if ($size -gt $limit) {
-            throw "NeonBrowser.exe is $([math]::Round($size / 1MB, 1)) MiB; GitHub limits repository files to 100 MiB."
-          }
-
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add -- $exe
-          $changes = git status --porcelain -- $exe
-          if (-not $changes) {
-            Write-Host "The repository already has this executable."
-            exit 0
-          }
-
-          git commit -m "Add Windows executable"
-          git push origin HEAD:main
+      - name: Publish Windows release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: windows-latest
+          target_commitish: main
+          name: Neon Browser for Windows
+          body: Download NeonBrowser.exe below to install the Windows build.
+          files: dist/NeonBrowser.exe
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          make_latest: true
