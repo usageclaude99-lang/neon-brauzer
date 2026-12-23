@@ -1,7 +1,14 @@
 #!/usr/bin/env bash
 set -e
 cd "$(dirname "$0")"
-sudo -A pacman -S --needed python-pyqt6 python-pyqt6-webengine noto-fonts-emoji
+sudo -A pacman -S --needed python-pyqt6 python-pyqt6-webengine noto-fonts-emoji tor libsecret
+if command -v yay >/dev/null 2>&1; then
+  if ! yay -S --needed snowflake-pt-client; then
+    echo "Snowflake was not installed; automatic retries will use standard Tor."
+  fi
+else
+  echo "For Snowflake bridge retries, install the AUR package snowflake-pt-client."
+fi
 APP="$HOME/.local/share/neon-browser"
 mkdir -p "$APP/assets" "$HOME/.local/bin" "$HOME/.local/share/applications"
 cp neon.py "$APP/"
