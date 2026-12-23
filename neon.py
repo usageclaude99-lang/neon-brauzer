@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Neon 2: QtWebEngine (Chromium) brauzeri."""
-import argparse, html, ipaddress, json, os, re, shlex, shutil, socket, sqlite3, subprocess
+import argparse, html, ipaddress, json, logging, os, re, shlex, shutil, socket, sqlite3, subprocess
 import sys, threading, time, urllib.request
 from contextlib import contextmanager
 from datetime import datetime
@@ -25,10 +25,17 @@ from PyQt6.QtNetwork import (
 
 APP_DIR = Path(__file__).resolve().parent
 ASSETS = APP_DIR / "assets"
-CACHE = Path.home() / ".cache/neon-browser"
-CONF = Path.home() / ".config/neon-browser"
+if os.name == "nt":
+    CACHE = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    CONF = Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming")
+    CACHE /= "NeonBrowser/Cache"
+    CONF /= "NeonBrowser"
+else:
+    CACHE = Path.home() / ".cache/neon-browser"
+    CONF = Path.home() / ".config/neon-browser"
 for d in (CACHE, CONF): d.mkdir(parents=True, exist_ok=True)
-os.chmod(CONF, 0o700)
+if os.name != "nt":
+    os.chmod(CONF, 0o700)
 DATABASE = CONF / "browser.sqlite3"
 ACCENT = "#fa1e4e"
 GAME_ACCENT = "#a78bfa"
@@ -168,7 +175,7 @@ UI_TEXT = {
         "password_fill_host": "Parolni faqat saqlangan sayt ochiq bo'lganda to'ldirish mumkin.",
         "password_no_selection": "Avval yozuvni tanlang.",
         "password_fields_required": "Domen, foydalanuvchi nomi va parolni kiriting.",
-        "secret_service_missing": "Linux Secret Service (secret-tool) mavjud emas yoki ishlamayapti.",
+        "secret_service_missing": "Xavfsiz parol ombori mavjud emas yoki ishlamayapti.",
         "tools_section": "Asboblar va amallar",
         "zoom": "Masshtab",
         "fullscreen": "To'liq ekran",
@@ -297,7 +304,7 @@ UI_TEXT = {
         "password_fill_host": "A password can only be filled while its saved website is open.",
         "password_no_selection": "Select an entry first.",
         "password_fields_required": "Enter a domain, username, and password.",
-        "secret_service_missing": "Linux Secret Service (secret-tool) is unavailable or not working.",
+        "secret_service_missing": "The secure password store is unavailable or not working.",
         "tools_section": "Tools and actions",
         "zoom": "Zoom",
         "fullscreen": "Full screen",
@@ -337,7 +344,8 @@ UI_TEXT = {
 def open_database():
     connection = sqlite3.connect(DATABASE, timeout=5)
     try:
-        os.chmod(DATABASE, 0o600)
+        if os.name != "nt":
+            os.chmod(DATABASE, 0o600)
         connection.execute("PRAGMA busy_timeout = 5000")
         connection.execute(
             "CREATE TABLE IF NOT EXISTS history ("
@@ -370,6 +378,31 @@ def open_database():
 
 
 def secret_tool(operation, host, username, secret=None):
+    if os.name == "nt":
+        try:
+            from keyring.backends.Windows import WinVaultKeyring
+            from keyring.errors import PasswordDeleteError
+        except ImportError as error:
+            raise RuntimeError(
+                "Windows Credential Manager support is unavailable.") from error
+
+        keyring = WinVaultKeyring()
+        service = f"Neon Browser: {host}"
+        if operation == "store":
+            if secret is None:
+                raise ValueError("A password is required for storage.")
+            keyring.set_password(service, username, secret)
+            return ""
+        if operation == "lookup":
+            return keyring.get_password(service, username) or ""
+        if operation == "clear":
+            try:
+                keyring.delete_password(service, username)
+            except PasswordDeleteError:
+                pass
+            return ""
+        raise ValueError(f"Unsupported password store operation: {operation}")
+
     command = ["secret-tool", operation]
     if operation == "store":
         command.append("--label=Neon Browser")
@@ -524,9 +557,11 @@ def start_tor(country, port, transport="standard"):
     log_directory = CACHE / "tor-logs"
     try:
         data_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(data_directory, 0o700)
+        if os.name != "nt":
+            os.chmod(data_directory, 0o700)
         log_directory.mkdir(mode=0o700, parents=True, exist_ok=True)
-        os.chmod(log_directory, 0o700)
+        if os.name != "nt":
+            os.chmod(log_directory, 0o700)
         empty_config = data_directory / "empty-torrc"
         empty_config.touch(exist_ok=True)
     except OSError as error:
@@ -611,7 +646,7 @@ class AdBlocker(QWebEngineUrlRequestInterceptor):
             self.domains = self.domains | {p[1] for p in map(str.split, f.read_text(errors="ignore").splitlines())
                                            if len(p) > 1 and p[0] == "0.0.0.0"}
         except OSError as e:
-            print("Filtr yuklanmadi:", e)
+            logging.getLogger(__name__).warning("Ad filter could not be loaded: %s", e)
 
     def interceptRequest(self, info):
         info.setHttpHeader(QByteArray(b"Accept-Language"),

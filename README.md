@@ -5,7 +5,7 @@ Its interface includes top tabs, a compact site-logo sidebar with crisp bundled 
 customizable start-page backgrounds, private tabs, ad blocking, and normal/game
 browser modes.
 
-## Requirements
+## Linux requirements
 
 - Linux with `pacman`
 - Python 3
@@ -31,6 +31,19 @@ You can optionally pass a URL:
 ```sh
 python3 neon.py https://example.com
 ```
+
+## Windows
+
+Download and run [NeonBrowser.exe](./dist/NeonBrowser.exe). The Windows build
+stores saved passwords in Windows Credential Manager. History and download
+records are kept under `%APPDATA%\NeonBrowser`; downloaded files remain in the
+selected destination folder.
+
+To build or refresh the executable, open **Actions → Build Windows EXE** on
+GitHub and run the workflow from `main`. It builds the standalone executable
+and commits it to `dist/`. Windows Tor routing requires a separate Tor client
+(`tor.exe`) available on `PATH`. The executable is unsigned, so Windows may
+show a publisher warning.
 
 ## Settings
 
