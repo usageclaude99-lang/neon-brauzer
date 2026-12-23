@@ -32,19 +32,6 @@ You can optionally pass a URL:
 python3 neon.py https://example.com
 ```
 
-## Windows
-
-Download [NeonBrowser.exe from the latest Windows release](https://github.com/usageclaude99-lang/neon-brauzer/releases/download/windows-latest/NeonBrowser.exe)
-and run it. The Windows build stores saved passwords in Windows Credential
-Manager. History and download records are kept under `%APPDATA%\NeonBrowser`;
-downloaded files remain in the selected destination folder.
-
-To build or refresh the executable, open **Actions → Build Windows EXE** on
-GitHub and run the workflow from `main`. It builds the standalone executable
-and publishes it to the `windows-latest` GitHub Release. Windows Tor routing
-requires a separate Tor client (`tor.exe`) available on `PATH`. The executable
-is unsigned, so Windows may show a publisher warning.
-
 ## Settings
 
 - Select Google, Yandex, or DuckDuckGo from the settings menu.
