@@ -1,0 +1,91 @@
+name: Build Windows EXE
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-windows.txt
+
+      - name: Require the main branch
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -ne "refs/heads/main") {
+            throw "Run this workflow from the main branch."
+          }
+
+      - name: Install build dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-windows.txt
+
+      - name: Build standalone executable
+        run: >
+          python -m PyInstaller --noconfirm --clean --onefile --windowed
+          --name NeonBrowser
+          --add-data "assets;assets"
+          --collect-all PyQt6.QtWebEngineCore
+          --collect-all PyQt6.QtWebEngineWidgets
+          --collect-all PyQt6.QtWebChannel
+          --collect-all keyring
+          --hidden-import keyring.backends.Windows
+          neon.py
+
+      - name: Upload executable for publishing
+        uses: actions/upload-artifact@v4
+        with:
+          name: NeonBrowser-Windows
+          path: dist/NeonBrowser.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Download executable
+        uses: actions/download-artifact@v4
+        with:
+          name: NeonBrowser-Windows
+          path: dist
+
+      - name: Commit executable to the repository
+        shell: pwsh
+        run: |
+          $exe = "dist/NeonBrowser.exe"
+          $size = (Get-Item $exe).Length
+          $limit = 100 * 1000 * 1000
+          if ($size -gt $limit) {
+            throw "NeonBrowser.exe is $([math]::Round($size / 1MB, 1)) MiB; GitHub limits repository files to 100 MiB."
+          }
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- $exe
+          $changes = git status --porcelain -- $exe
+          if (-not $changes) {
+            Write-Host "The repository already has this executable."
+            exit 0
+          }
+
+          git commit -m "Add Windows executable"
+          git push origin HEAD:main
